@@ -1,0 +1,1451 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>雨滴同行</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.10.0/p5.min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background: #1a1a1a;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+        canvas {
+            border-radius: 8px;
+            box-shadow: 0 0 30px rgba(0, 100, 150, 0.3);
+        }
+    </style>
+</head>
+<body>
+    <script>
+        const CANVAS_WIDTH = 400;
+        const CANVAS_HEIGHT = 700;
+        const CANVAS_CENTER_X = 200;
+        const CANVAS_CENTER_Y = 350;
+        const INITIAL_DROPS_COUNT = 110;
+        const MIN_DROP_RADIUS = 3;
+        const MAX_DROP_RADIUS = 7;
+        const PLAYER_INITIAL_RADIUS = 12;
+        const PLAYER_MAX_RADIUS = 35;
+        const PLAYER_RADIUS_INCREMENT = 0.3;
+        const MOVE_INTERVAL = 1500;
+        const MOVE_DURATION = 300;
+        const TRAIL_FADE_TIME = 300;
+        
+        const AI_COUNT_MIN = 5;
+        const AI_COUNT_MAX = 8;
+        const AI_INITIAL_RADIUS_MIN = 10;
+        const AI_INITIAL_RADIUS_MAX = 14;
+        const AI_MAX_RADIUS = 16;
+        const AI_RADIUS_INCREMENT = 0.2;
+        const AI_MOVE_OFFSET = 500;
+        
+        const MEETING_DISTANCE_MULTIPLIER = 1.5;
+        const PAUSE_DURATION = 2000;
+        const LONG_PRESS_THRESHOLD = 300;
+        const COOLDOWN_DURATION = 500;
+        
+        const AI_NAMES = ['雨落', '云影', '清露', '雾岚', '霜华', '雪绒', '风絮', '星点'];
+        
+        let player;
+        let drops = [];
+        let aiDrops = [];
+        let particles = [];
+        let ripples = [];
+        let trails = [];
+        let lastTrailTime = 0;
+        let nextDir = null;
+        let moveMode = 'key';
+        let noTargetCount = 0;
+        let lastMoveTime = 0;
+        let isMoving = false;
+        let moveStartPos;
+        let moveTargetPos;
+        let moveStartTime;
+        let swallowCount = 0;
+        let coinCount = 0;
+        let gameOver = false;
+        let gameOverTime = 0;
+        let coinPopup = null;
+        let dustEffectEndTime = 0;
+        
+        const FUSION_DURATION = 15000;
+        const MAX_FUSIONS = 3;
+        const FUSION_INTERVAL_REDUCTION = 400;
+        const DUST_EFFECT_DURATION = 4000;
+        const DUST_INTERVAL_INCREASE = 500;
+        
+        let isPaused = false;
+        let meetingAI = null;
+        let pauseStartTime = 0;
+        let longPressStartTime = 0;
+        let touchLongPressStartTime = 0;
+        let cooldownEndTime = 0;
+        let fusionPopup = null;
+        let fusedAIs = [];
+        let playerMoveInterval = MOVE_INTERVAL;
+        let awakeningFlashEndTime = 0;
+        
+        let activePartners = 0;
+        
+        let bgImage;
+        let bgLoaded = false;
+        let bgLoadError = false;
+        
+        class PlayerDrop {
+            constructor(worldX, worldY, radius) {
+                this.worldX = worldX;
+                this.worldY = worldY;
+                this.radius = radius;
+                this.targetRadius = radius;
+                this.radiusChangeStartTime = 0;
+                this.radiusChangeStartValue = radius;
+                this.isRadiusChanging = false;
+            }
+            
+            get screenX() {
+                return CANVAS_CENTER_X;
+            }
+            
+            get screenY() {
+                return CANVAS_CENTER_Y;
+            }
+            
+            setRadius(newRadius) {
+                this.targetRadius = constrain(newRadius, PLAYER_INITIAL_RADIUS, PLAYER_MAX_RADIUS);
+                this.radiusChangeStartValue = this.radius;
+                this.radiusChangeStartTime = millis();
+                this.isRadiusChanging = true;
+            }
+            
+            updateRadius() {
+                if (!this.isRadiusChanging) return;
+                
+                const elapsed = millis() - this.radiusChangeStartTime;
+                const duration = 300;
+                const progress = constrain(elapsed / duration, 0, 1);
+                const eased = easeInOutQuad(progress);
+                
+                this.radius = lerp(this.radiusChangeStartValue, this.targetRadius, eased);
+                
+                if (progress >= 1) {
+                    this.isRadiusChanging = false;
+                    this.radius = this.targetRadius;
+                }
+            }
+            
+            display() {
+                const displayRadius = this.radius;
+                
+                if (activePartners >= MAX_FUSIONS) {
+                    const glowRadius = displayRadius * 1.3;
+                    const pulse = sin(millis() * 0.002) * 0.15 + 1;
+                    const glowPulse = glowRadius * pulse;
+                    
+                    fill(255, 215, 100, 30);
+                    noStroke();
+                    ellipse(this.screenX, this.screenY, glowPulse * 2.5, glowPulse * 2.5);
+                    
+                    fill(255, 215, 100, 50);
+                    noStroke();
+                    ellipse(this.screenX, this.screenY, glowPulse * 2, glowPulse * 2);
+                    
+                    fill(255, 230, 150, 30);
+                    noStroke();
+                    ellipse(this.screenX, this.screenY, glowPulse * 1.5, glowPulse * 1.5);
+                }
+                
+                fill(255, 215, 100, 220);
+                stroke(255, 230, 150, 200);
+                strokeWeight(1);
+                ellipse(this.screenX, this.screenY, displayRadius * 2, displayRadius * 2);
+                
+                const highlightAlpha = activePartners >= MAX_FUSIONS ? 195 : 150;
+                fill(255, 255, 255, highlightAlpha);
+                ellipse(this.screenX - displayRadius * 0.3, this.screenY - displayRadius * 0.3, 
+                        displayRadius * 0.4, displayRadius * 0.4);
+                
+                if (activePartners >= MAX_FUSIONS) {
+                    fill(255, 255, 255, 220);
+                    ellipse(this.screenX - displayRadius * 0.25, this.screenY - displayRadius * 0.25, 
+                            displayRadius * 0.35, displayRadius * 0.35);
+                }
+            }
+            
+            moveTo(targetWorldX, targetWorldY) {
+                moveStartPos = { worldX: this.worldX, worldY: this.worldY };
+                moveTargetPos = { worldX: targetWorldX, worldY: targetWorldY };
+                moveStartTime = millis();
+                isMoving = true;
+            }
+            
+            updateMovement() {
+                if (!isMoving) return;
+                
+                const elapsed = millis() - moveStartTime;
+                const progress = constrain(elapsed / MOVE_DURATION, 0, 1);
+                const eased = easeInOutQuad(progress);
+                
+                this.worldX = lerp(moveStartPos.worldX, moveTargetPos.worldX, eased);
+                this.worldY = lerp(moveStartPos.worldY, moveTargetPos.worldY, eased);
+                
+                if (!isPaused && millis() - lastTrailTime > 50) {
+                    trails.push({
+                        worldX: this.worldX,
+                        worldY: this.worldY,
+                        startTime: millis(),
+                        radius: this.radius
+                    });
+                    lastTrailTime = millis();
+                }
+                
+                if (progress >= 1) {
+                    isMoving = false;
+                }
+            }
+            
+            increaseRadius() {
+                // 吞噬普通小水珠时体积没有变化
+            }
+            
+            displayHighlighted() {
+                fill(255, 215, 100, 220);
+                stroke(255, 255, 255, 150);
+                strokeWeight(2);
+                ellipse(this.screenX, this.screenY, this.radius * 2 + 4, this.radius * 2 + 4);
+                
+                fill(255, 215, 100, 220);
+                stroke(255, 230, 150, 200);
+                strokeWeight(1);
+                ellipse(this.screenX, this.screenY, this.radius * 2, this.radius * 2);
+                
+                fill(255, 255, 255, 150);
+                ellipse(this.screenX - this.radius * 0.3, this.screenY - this.radius * 0.3, 
+                        this.radius * 0.4, this.radius * 0.4);
+            }
+            
+            distanceTo(other) {
+                return dist(this.worldX, this.worldY, other.worldX, other.worldY);
+            }
+        }
+        
+        let aiIdCounter = 0;
+        
+        class AIDrop {
+            constructor(worldX, worldY, radius) {
+                this.worldX = worldX;
+                this.worldY = worldY;
+                this.radius = radius;
+                this.isMoving = false;
+                this.moveStartPos = null;
+                this.moveTargetPos = null;
+                this.moveStartTime = 0;
+                this.lastMoveTime = millis() + random(AI_MOVE_OFFSET);
+                this.moveInterval = random(400, 1000);
+                this.name = AI_NAMES[floor(random(AI_NAMES.length))];
+                this.id = aiIdCounter++;
+                this.hasFusedWithPlayer = false;
+                this.stuckTime = 0;
+            }
+            
+            getScreenPos() {
+                const offsetX = player.worldX - CANVAS_CENTER_X;
+                const offsetY = player.worldY - CANVAS_CENTER_Y;
+                return {
+                    x: this.worldX - offsetX,
+                    y: this.worldY - offsetY
+                };
+            }
+            
+            isOnScreen() {
+                const pos = this.getScreenPos();
+                return pos.x > -100 && pos.x < CANVAS_WIDTH + 100 &&
+                       pos.y > -100 && pos.y < CANVAS_HEIGHT + 100;
+            }
+            
+            display() {
+                const pos = this.getScreenPos();
+                
+                fill(180, 220, 230, 200);
+                stroke(200, 240, 255, 180);
+                strokeWeight(1);
+                ellipse(pos.x, pos.y, this.radius * 2, this.radius * 2);
+                
+                fill(255, 255, 255, 150);
+                ellipse(pos.x - this.radius * 0.3, pos.y - this.radius * 0.3, 
+                        this.radius * 0.4, this.radius * 0.4);
+                
+                fill(200, 230, 240, 100);
+                ellipse(pos.x + this.radius * 0.2, pos.y + this.radius * 0.2, 
+                        this.radius * 0.25, this.radius * 0.25);
+                
+                const elapsed = millis() - this.lastMoveTime;
+                const progress = (elapsed / MOVE_INTERVAL) % 1;
+                const pulseAlpha = 30 + sin(progress * TWO_PI) * 20;
+                stroke(200, 240, 255, pulseAlpha);
+                strokeWeight(0.5);
+                noFill();
+                ellipse(pos.x, pos.y, (this.radius + 2) * 2, (this.radius + 2) * 2);
+            }
+            
+            displayHighlighted() {
+                const pos = this.getScreenPos();
+                
+                fill(180, 220, 230, 200);
+                stroke(255, 255, 255, 150);
+                strokeWeight(2);
+                ellipse(pos.x, pos.y, this.radius * 2 + 4, this.radius * 2 + 4);
+                
+                fill(180, 220, 230, 200);
+                stroke(200, 240, 255, 180);
+                strokeWeight(1);
+                ellipse(pos.x, pos.y, this.radius * 2, this.radius * 2);
+                
+                fill(255, 255, 255, 150);
+                ellipse(pos.x - this.radius * 0.3, pos.y - this.radius * 0.3, 
+                        this.radius * 0.4, this.radius * 0.4);
+                
+                fill(200, 230, 240, 100);
+                ellipse(pos.x + this.radius * 0.2, pos.y + this.radius * 0.2, 
+                        this.radius * 0.25, this.radius * 0.25);
+            }
+            
+            moveTo(targetWorldX, targetWorldY) {
+                this.moveStartPos = { worldX: this.worldX, worldY: this.worldY };
+                this.moveTargetPos = { worldX: targetWorldX, worldY: targetWorldY };
+                this.moveStartTime = millis();
+                this.isMoving = true;
+            }
+            
+            updateMovement() {
+                if (!this.isMoving) return;
+                
+                const elapsed = millis() - this.moveStartTime;
+                const progress = constrain(elapsed / MOVE_DURATION, 0, 1);
+                const eased = easeInOutQuad(progress);
+                
+                this.worldX = lerp(this.moveStartPos.worldX, this.moveTargetPos.worldX, eased);
+                this.worldY = lerp(this.moveStartPos.worldY, this.moveTargetPos.worldY, eased);
+                
+                if (progress >= 1) {
+                    this.isMoving = false;
+                }
+            }
+            
+            increaseRadius() {
+                this.radius = min(this.radius + AI_RADIUS_INCREMENT, AI_MAX_RADIUS);
+            }
+            
+            findTargetDrop() {
+                const candidates = drops.filter(d => 
+                    d.worldX <= this.worldX && d.worldY >= this.worldY
+                );
+                
+                if (candidates.length === 0) {
+                    return null;
+                }
+                
+                let nearest = candidates[0];
+                let minDist = dist(this.worldX, this.worldY, nearest.worldX, nearest.worldY);
+                
+                for (let d of candidates) {
+                    const dDist = dist(this.worldX, this.worldY, d.worldX, d.worldY);
+                    if (dDist < minDist) {
+                        minDist = dDist;
+                        nearest = d;
+                    }
+                }
+                
+                return nearest;
+            }
+            
+            performMove() {
+                const target = this.findTargetDrop();
+                
+                if (!target) {
+                    this.stuckTime += this.moveInterval;
+                    return;
+                }
+                
+                this.stuckTime = 0;
+                
+                const targetScreenPos = target.getScreenPos();
+                ripples.push(new Ripple(targetScreenPos.x, targetScreenPos.y));
+                
+                for (let i = 0; i < random(3, 6); i++) {
+                    const angle = random(TWO_PI);
+                    const speed = random(2, 5);
+                    particles.push(new Particle(targetScreenPos.x, targetScreenPos.y, angle, speed));
+                }
+                
+                this.moveTo(target.worldX, target.worldY);
+                this.increaseRadius();
+                
+                const idx = drops.indexOf(target);
+                if (idx > -1) {
+                    drops.splice(idx, 1);
+                }
+                
+                this.lastMoveTime = millis();
+                this.moveInterval = random(400, 1000);
+            }
+            
+            update() {
+                this.updateMovement();
+                
+                const currentTime = millis();
+                if (currentTime - this.lastMoveTime >= this.moveInterval && !this.isMoving) {
+                    this.performMove();
+                }
+            }
+        }
+        
+        class NormalDrop {
+            constructor(worldX, worldY, radius, hasCoin = false, hasDust = false) {
+                this.worldX = worldX;
+                this.worldY = worldY;
+                this.radius = radius;
+                this.opacity = 200;
+                this.hasCoin = hasCoin;
+                this.hasDust = hasDust;
+            }
+            
+            getScreenPos() {
+                const offsetX = player.worldX - CANVAS_CENTER_X;
+                const offsetY = player.worldY - CANVAS_CENTER_Y;
+                return {
+                    x: this.worldX - offsetX,
+                    y: this.worldY - offsetY
+                };
+            }
+            
+            isOnScreen() {
+                const pos = this.getScreenPos();
+                return pos.x > -50 && pos.x < CANVAS_WIDTH + 50 &&
+                       pos.y > -50 && pos.y < CANVAS_HEIGHT + 50;
+            }
+            
+            display() {
+                const pos = this.getScreenPos();
+                
+                if (this.hasDust) {
+                    fill(100, 90, 80, this.opacity);
+                    stroke(120, 110, 100, 180);
+                } else {
+                    fill(180, 220, 255, this.opacity);
+                    stroke(200, 230, 255, 180);
+                }
+                strokeWeight(0.5);
+                ellipse(pos.x, pos.y, this.radius * 2, this.radius * 2);
+                
+                fill(255, 255, 255, 100);
+                ellipse(pos.x - this.radius * 0.25, pos.y - this.radius * 0.25, 
+                        this.radius * 0.3, this.radius * 0.3);
+                
+                if (this.hasCoin) {
+                    fill(255, 215, 0, 200);
+                    stroke(255, 230, 100, 180);
+                    strokeWeight(0.5);
+                    ellipse(pos.x, pos.y + 2, this.radius * 0.6, this.radius * 0.6);
+                    fill(255, 255, 255, 120);
+                    ellipse(pos.x - this.radius * 0.15, pos.y + 2 - this.radius * 0.15, 
+                            this.radius * 0.2, this.radius * 0.2);
+                    fill(180, 150, 0, 200);
+                    textSize(this.radius * 0.8);
+                    textAlign(CENTER, CENTER);
+                    text('$', pos.x, pos.y + 2);
+                }
+                
+                if (this.hasDust) {
+                    fill(160, 140, 120, 180);
+                    textSize(this.radius * 0.7);
+                    textAlign(CENTER, CENTER);
+                    text('*', pos.x, pos.y + 1);
+                }
+            }
+            
+            distanceTo(other) {
+                if (other instanceof PlayerDrop) {
+                    return dist(this.worldX, this.worldY, other.worldX, other.worldY);
+                }
+                return dist(this.worldX, this.worldY, other.worldX, other.worldY);
+            }
+        }
+        
+        class Particle {
+            constructor(x, y, angle, speed, isAwakened = false) {
+                this.x = x;
+                this.y = y;
+                this.angle = angle;
+                this.speed = speed;
+                this.life = 1;
+                this.size = random(1, 4);
+                this.isAwakened = isAwakened;
+            }
+            
+            update() {
+                this.x += cos(this.angle) * this.speed;
+                this.y += sin(this.angle) * this.speed;
+                this.life -= this.isAwakened ? 0.025 : 0.03;
+            }
+            
+            display() {
+                if (this.life <= 0) return;
+                
+                if (this.isAwakened) {
+                    fill(255, 215, 100, this.life * 200);
+                } else {
+                    fill(255, 255, 255, this.life * 150);
+                }
+                noStroke();
+                ellipse(this.x, this.y, this.size, this.size);
+            }
+        }
+        
+        class Ripple {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.radius = 0;
+                this.maxRadius = 30;
+                this.life = 1;
+            }
+            
+            update() {
+                this.radius += 1.5;
+                this.life -= 0.05;
+            }
+            
+            display() {
+                if (this.life <= 0) return;
+                stroke(200, 230, 255, this.life * 100);
+                strokeWeight(1);
+                noFill();
+                ellipse(this.x, this.y, this.radius * 2, this.radius * 2);
+            }
+        }
+        
+        function easeInOutQuad(t) {
+            return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
+        }
+        
+        function createDrops() {
+            drops = [];
+            const worldCenterX = CANVAS_CENTER_X;
+            const worldCenterY = CANVAS_CENTER_Y;
+            const gridSize = 40;
+            const minDropDistance = 28;
+            const viewWidth = CANVAS_WIDTH + 600;
+            const viewHeight = CANVAS_HEIGHT + 600;
+            const cols = Math.ceil(viewWidth / gridSize);
+            const rows = Math.ceil(viewHeight / gridSize);
+            const startCol = Math.floor((worldCenterX - viewWidth / 2) / gridSize);
+            const startRow = Math.floor((worldCenterY - viewHeight / 2) / gridSize);
+            
+            const avoidRadius = Math.ceil(60 / gridSize);
+            const avoidCenterCol = Math.floor(worldCenterX / gridSize);
+            const avoidCenterRow = Math.floor(150 / gridSize);
+            
+            const gridCells = [];
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    const worldR = startRow + r;
+                    const worldC = startCol + c;
+                    const distToAvoid = dist(worldC, worldR, avoidCenterCol, avoidCenterRow);
+                    if (distToAvoid > avoidRadius) {
+                        gridCells.push({ r: worldR, c: worldC });
+                    }
+                }
+            }
+            
+            const targetDrops = INITIAL_DROPS_COUNT;
+            const step = Math.max(1, Math.floor(gridCells.length / targetDrops));
+            
+            for (let i = 0; i < gridCells.length && drops.length < targetDrops; i += step) {
+                const cell = gridCells[i];
+                const worldX = cell.c * gridSize + gridSize / 2 + random(-gridSize / 5, gridSize / 5);
+                const worldY = cell.r * gridSize + gridSize / 2 + random(-gridSize / 5, gridSize / 5);
+                const radius = random(MIN_DROP_RADIUS, MAX_DROP_RADIUS);
+                
+                let valid = true;
+                for (const d of drops) {
+                    if (dist(worldX, worldY, d.worldX, d.worldY) < minDropDistance) {
+                        valid = false;
+                        break;
+                    }
+                }
+                
+                if (valid) {
+                    const hasCoin = random() < 0.1;
+                    const hasDust = !hasCoin && random() < 0.06;
+                    drops.push(new NormalDrop(worldX, worldY, radius, hasCoin, hasDust));
+                }
+            }
+            
+            let attempt = 0;
+            const maxAttempts = 500;
+            while (drops.length < targetDrops && attempt < maxAttempts) {
+                attempt++;
+                const randomCell = gridCells[floor(random(gridCells.length))];
+                const worldX = randomCell.c * gridSize + gridSize / 2 + random(-gridSize / 4, gridSize / 4);
+                const worldY = randomCell.r * gridSize + gridSize / 2 + random(-gridSize / 4, gridSize / 4);
+                const radius = random(MIN_DROP_RADIUS, MAX_DROP_RADIUS);
+                
+                let valid = true;
+                for (const d of drops) {
+                    if (dist(worldX, worldY, d.worldX, d.worldY) < minDropDistance) {
+                        valid = false;
+                        break;
+                    }
+                }
+                
+                if (valid) {
+                    const hasCoin = random() < 0.1;
+                    const hasDust = !hasCoin && random() < 0.06;
+                    drops.push(new NormalDrop(worldX, worldY, radius, hasCoin, hasDust));
+                }
+            }
+        }
+        
+        function spawnNewDrop() {
+            const angle = random(TWO_PI);
+            const dist = random(200, 350);
+            const worldX = player.worldX + cos(angle) * dist;
+            const worldY = player.worldY + sin(angle) * dist;
+            const radius = random(MIN_DROP_RADIUS, MAX_DROP_RADIUS);
+            const hasCoin = random() < 0.08;
+            const hasDust = !hasCoin && random() < 0.05;
+            drops.push(new NormalDrop(worldX, worldY, radius, hasCoin, hasDust));
+        }
+        
+        function spawnAIDrop() {
+            const offsetX = player.worldX - CANVAS_CENTER_X;
+            const offsetY = player.worldY - CANVAS_CENTER_Y;
+            
+            let worldX, worldY;
+            if (random() > 0.5) {
+                worldX = CANVAS_WIDTH + 50 + offsetX;
+                worldY = random(-50, CANVAS_HEIGHT / 2) + offsetY;
+            } else {
+                worldX = random(CANVAS_WIDTH / 2, CANVAS_WIDTH + 50) + offsetX;
+                worldY = -50 + offsetY;
+            }
+            
+            const radius = random(AI_INITIAL_RADIUS_MIN, AI_INITIAL_RADIUS_MAX);
+            return new AIDrop(worldX, worldY, radius);
+        }
+        
+        function createAIDrops() {
+            aiDrops = [];
+            for (let i = 0; i < AI_COUNT_MIN; i++) {
+                aiDrops.push(spawnAIDrop());
+            }
+        }
+        
+        function manageAIDrops() {
+            const beforeCount = aiDrops.length;
+            const STUCK_THRESHOLD = 3000;
+            
+            for (let i = aiDrops.length - 1; i >= 0; i--) {
+                const ai = aiDrops[i];
+                
+                if (!ai.isOnScreen()) {
+                    aiDrops.splice(i, 1);
+                    continue;
+                }
+                
+                const pos = ai.getScreenPos();
+                const isInBottomLeft = pos.x < CANVAS_WIDTH * 0.3 && pos.y > CANVAS_HEIGHT * 0.7;
+                
+                if (ai.stuckTime >= STUCK_THRESHOLD || isInBottomLeft) {
+                    aiDrops.splice(i, 1);
+                    continue;
+                }
+            }
+            
+            const removedCount = beforeCount - aiDrops.length;
+            
+            for (let i = 0; i < removedCount && aiDrops.length < AI_COUNT_MAX; i++) {
+                aiDrops.push(spawnAIDrop());
+            }
+            
+            while (aiDrops.length < AI_COUNT_MIN) {
+                aiDrops.push(spawnAIDrop());
+            }
+        }
+        
+        function checkMeeting() {
+            if (isPaused || millis() < cooldownEndTime || aiDrops.length === 0 || fusedAIs.length >= MAX_FUSIONS) {
+                return;
+            }
+            
+            let nearestAI = null;
+            let minDist = Infinity;
+            
+            for (const ai of aiDrops) {
+                if (ai.hasFusedWithPlayer) {
+                    continue;
+                }
+                
+                const dist = player.distanceTo(ai);
+                const maxDist = (player.radius + ai.radius) * MEETING_DISTANCE_MULTIPLIER;
+                
+                if (dist <= maxDist && dist < minDist) {
+                    minDist = dist;
+                    nearestAI = ai;
+                }
+            }
+            
+            if (nearestAI) {
+                triggerMeeting(nearestAI);
+            }
+        }
+        
+        function triggerMeeting(ai) {
+            isPaused = true;
+            meetingAI = ai;
+            pauseStartTime = millis();
+            longPressStartTime = 0;
+        }
+        
+        function endMeeting(fuse = false) {
+            if (fuse && meetingAI) {
+                const aiIdx = aiDrops.indexOf(meetingAI);
+                if (aiIdx > -1) {
+                    const aiRadius = meetingAI.radius;
+                    const newRadius = player.targetRadius + aiRadius * 0.3;
+                    player.setRadius(newRadius);
+                    
+                    const aiScreenPos = meetingAI.getScreenPos();
+                    ripples.push(new Ripple(aiScreenPos.x, aiScreenPos.y));
+                    
+                    for (let i = 0; i < random(5, 8); i++) {
+                        const angle = random(TWO_PI);
+                        const speed = random(3, 7);
+                        particles.push(new Particle(aiScreenPos.x, aiScreenPos.y, angle, speed));
+                    }
+                    
+                    fusionPopup = {
+                        name: meetingAI.name,
+                        startTime: millis()
+                    };
+                    
+                    fusedAIs.push({
+                        originalRadius: aiRadius,
+                        endTime: millis() + FUSION_DURATION,
+                        name: meetingAI.name,
+                        aiId: meetingAI.id,
+                        splitWorldX: player.worldX,
+                        splitWorldY: player.worldY
+                    });
+                    
+                    const prevActivePartners = activePartners;
+                    activePartners = fusedAIs.length;
+                    
+                    if (activePartners >= MAX_FUSIONS && prevActivePartners < MAX_FUSIONS) {
+                        moveMode = 'mouse';
+                        
+                        for (let i = 0; i < 30; i++) {
+                            const angle = random(TWO_PI);
+                            const speed = random(2, 6);
+                            particles.push(new Particle(CANVAS_CENTER_X, CANVAS_CENTER_Y, angle, speed, true));
+                        }
+                        
+                        ripples.push(new Ripple(CANVAS_CENTER_X, CANVAS_CENTER_Y));
+                        ripples.push(new Ripple(CANVAS_CENTER_X, CANVAS_CENTER_Y));
+                        
+                        awakeningFlashEndTime = millis() + 300;
+                    }
+                    
+                    let interval = MOVE_INTERVAL - fusedAIs.length * FUSION_INTERVAL_REDUCTION;
+                    if (activePartners >= MAX_FUSIONS) {
+                        interval -= 200;
+                    }
+                    playerMoveInterval = max(interval, 500);
+                    
+                    aiDrops.splice(aiIdx, 1);
+                    aiDrops.push(spawnAIDrop());
+                }
+            }
+            
+            isPaused = false;
+            meetingAI = null;
+            cooldownEndTime = millis() + COOLDOWN_DURATION;
+        }
+        
+        function updateFusions() {
+            const currentTime = millis();
+            
+            for (let i = fusedAIs.length - 1; i >= 0; i--) {
+                const fused = fusedAIs[i];
+                
+                if (currentTime >= fused.endTime) {
+                    const newRadius = player.targetRadius - fused.originalRadius * 0.3;
+                    player.setRadius(newRadius);
+                    
+                    const splitAI = new AIDrop(fused.splitWorldX, fused.splitWorldY, fused.originalRadius);
+                    splitAI.hasFusedWithPlayer = true;
+                    aiDrops.push(splitAI);
+                    
+                    for (let j = 0; j < random(3, 5); j++) {
+                        const angle = random(TWO_PI);
+                        const speed = random(2, 4);
+                        const screenX = CANVAS_CENTER_X;
+                        const screenY = CANVAS_CENTER_Y;
+                        particles.push(new Particle(screenX, screenY, angle, speed));
+                    }
+                    
+                    fusedAIs.splice(i, 1);
+                    
+                    const prevActivePartners = activePartners;
+                    activePartners = fusedAIs.length;
+                    
+                    if (prevActivePartners >= MAX_FUSIONS && activePartners < MAX_FUSIONS && moveMode === 'mouse') {
+                        moveMode = 'key';
+                    }
+                    
+                    let interval = MOVE_INTERVAL - fusedAIs.length * FUSION_INTERVAL_REDUCTION;
+                    if (activePartners >= MAX_FUSIONS) {
+                        interval -= 200;
+                    }
+                    playerMoveInterval = max(interval, 500);
+                }
+            }
+        }
+        
+        function updateMeeting() {
+            if (!isPaused || !meetingAI) return;
+            
+            const elapsed = millis() - pauseStartTime;
+            
+            if (elapsed >= PAUSE_DURATION) {
+                endMeeting(false);
+                return;
+            }
+            
+            if (longPressStartTime > 0) {
+                const pressDuration = millis() - longPressStartTime;
+                if (pressDuration >= LONG_PRESS_THRESHOLD) {
+                    endMeeting(true);
+                    longPressStartTime = 0;
+                    return;
+                }
+            }
+            
+            if (touchLongPressStartTime > 0) {
+                const pressDuration = millis() - touchLongPressStartTime;
+                if (pressDuration >= LONG_PRESS_THRESHOLD) {
+                    endMeeting(true);
+                    touchLongPressStartTime = 0;
+                    return;
+                }
+            }
+        }
+        
+        function displayMeetingUI() {
+            if (!isPaused || !meetingAI) return;
+            
+            const elapsed = millis() - pauseStartTime;
+            const remaining = PAUSE_DURATION - elapsed;
+            const progress = elapsed / PAUSE_DURATION;
+            
+            player.displayHighlighted();
+            meetingAI.displayHighlighted();
+            
+            const aiScreenPos = meetingAI.getScreenPos();
+            const lineAlpha = 100 + sin(millis() * 0.01) * 50;
+            stroke(200, 230, 255, lineAlpha);
+            strokeWeight(1);
+            line(CANVAS_CENTER_X, CANVAS_CENTER_Y, aiScreenPos.x, aiScreenPos.y);
+            
+            fill(255, 255, 255, 150);
+            textSize(16);
+            textAlign(CENTER, CENTER);
+            text('长按左键融合', CANVAS_CENTER_X, 80);
+            
+            const ringX = CANVAS_CENTER_X;
+            const ringY = 55;
+            const ringRadius = 16;
+            
+            push();
+            stroke(255, 255, 255, 80);
+            strokeWeight(1.5);
+            noFill();
+            ellipse(ringX, ringY, ringRadius * 2, ringRadius * 2);
+            
+            stroke(200, 230, 255, 150);
+            strokeWeight(1.5);
+            const startAngle = HALF_PI;
+            const endAngle = startAngle - map(elapsed, 0, PAUSE_DURATION, 0, TWO_PI);
+            arc(ringX, ringY, ringRadius * 2, ringRadius * 2, endAngle, startAngle);
+            pop();
+        }
+        
+        function displayFusionPopup() {
+            if (!fusionPopup) return;
+            
+            const age = millis() - fusionPopup.startTime;
+            if (age > 2000) {
+                fusionPopup = null;
+                return;
+            }
+            
+            const alpha = map(age, 0, 2000, 255, 0);
+            const offsetY = map(age, 0, 2000, 0, -40);
+            
+            fill(255, 215, 100, alpha);
+            textSize(16);
+            textAlign(CENTER, CENTER);
+            text(`与 ${fusionPopup.name} 融为一体，旅途不再孤单`, CANVAS_CENTER_X, CANVAS_CENTER_Y + offsetY);
+        }
+        
+        function findTargetDrop() {
+            let candidates = [];
+            
+            if (moveMode === 'mouse') {
+                candidates = drops.slice().sort((a, b) => {
+                    const distA = a.distanceTo(player);
+                    const distB = b.distanceTo(player);
+                    return distA - distB;
+                }).slice(0, 5);
+                
+                if (candidates.length === 0) {
+                    return null;
+                }
+                
+                const mouseDirX = mouseX - CANVAS_CENTER_X;
+                const mouseDirY = mouseY - CANVAS_CENTER_Y;
+                const mouseAngle = atan2(mouseDirY, mouseDirX);
+                
+                let bestDrop = candidates[0];
+                let minAngleDiff = Infinity;
+                let minDist = Infinity;
+                
+                const offsetX = player.worldX - CANVAS_CENTER_X;
+                const offsetY = player.worldY - CANVAS_CENTER_Y;
+                
+                for (let d of candidates) {
+                    const screenX = d.worldX - offsetX;
+                    const screenY = d.worldY - offsetY;
+                    
+                    const dropDirX = screenX - CANVAS_CENTER_X;
+                    const dropDirY = screenY - CANVAS_CENTER_Y;
+                    const dropAngle = atan2(dropDirY, dropDirX);
+                    
+                    let angleDiff = abs(dropAngle - mouseAngle);
+                    if (angleDiff > PI) {
+                        angleDiff = TWO_PI - angleDiff;
+                    }
+                    
+                    const dist = d.distanceTo(player);
+                    
+                    if (angleDiff < minAngleDiff) {
+                        minAngleDiff = angleDiff;
+                        minDist = dist;
+                        bestDrop = d;
+                    } else if (abs(angleDiff - minAngleDiff) <= 0.05) {
+                        if (dist < minDist) {
+                            minDist = dist;
+                            bestDrop = d;
+                        }
+                    }
+                }
+                
+                return bestDrop;
+            } else {
+                if (nextDir === 'left') {
+                    candidates = drops.filter(d => d.worldX < player.worldX && d.worldY > player.worldY);
+                } else if (nextDir === 'right') {
+                    candidates = drops.filter(d => d.worldX > player.worldX && d.worldY > player.worldY);
+                }
+                
+                if (candidates.length === 0) {
+                    candidates = drops.filter(d => d.worldX <= player.worldX && d.worldY >= player.worldY);
+                }
+                
+                if (candidates.length === 0) {
+                    return null;
+                }
+                
+                let nearest = candidates[0];
+                let minDist = nearest.distanceTo(player);
+                
+                for (let d of candidates) {
+                    const dist = d.distanceTo(player);
+                    if (dist < minDist) {
+                        minDist = dist;
+                        nearest = d;
+                    }
+                }
+                
+                return nearest;
+            }
+        }
+        
+        function performMove() {
+            const target = findTargetDrop();
+            
+            if (!target) {
+                if (moveMode === 'mouse') {
+                    noTargetCount++;
+                    if (noTargetCount >= 3) {
+                        gameOver = true;
+                        gameOverTime = millis();
+                    }
+                    return;
+                } else {
+                    gameOver = true;
+                    gameOverTime = millis();
+                    return;
+                }
+            }
+            
+            noTargetCount = 0;
+            
+            const targetScreenPos = target.getScreenPos();
+            ripples.push(new Ripple(targetScreenPos.x, targetScreenPos.y));
+            
+            for (let i = 0; i < random(3, 6); i++) {
+                const angle = random(TWO_PI);
+                const speed = random(2, 5);
+                particles.push(new Particle(targetScreenPos.x, targetScreenPos.y, angle, speed));
+            }
+            
+            if (target.hasCoin) {
+                coinCount++;
+                coinPopup = {
+                    worldX: target.worldX,
+                    worldY: target.worldY,
+                    startTime: millis()
+                };
+            }
+            
+            if (target.hasDust) {
+                dustEffectEndTime = millis() + DUST_EFFECT_DURATION;
+            }
+            
+            player.moveTo(target.worldX, target.worldY);
+            player.increaseRadius();
+            
+            const idx = drops.indexOf(target);
+            if (idx > -1) {
+                drops.splice(idx, 1);
+            }
+            
+            spawnNewDrop();
+            swallowCount++;
+            nextDir = null;
+        }
+        
+        function displayCountdown() {
+            const isDusty = millis() < dustEffectEndTime;
+            const currentInterval = isDusty ? playerMoveInterval + DUST_INTERVAL_INCREASE : playerMoveInterval;
+            const elapsed = millis() - lastMoveTime;
+            const progress = constrain(elapsed / currentInterval, 0, 1);
+            const remaining = currentInterval - elapsed;
+            const remainingSeconds = (remaining / 1000).toFixed(1);
+            
+            const ringX = CANVAS_CENTER_X;
+            const ringY = CANVAS_CENTER_Y - 25;
+            const ringRadius = 14;
+            
+            push();
+            if (isDusty) {
+                stroke(255, 150, 50, 100);
+            } else {
+                stroke(255, 255, 255, 100);
+            }
+            strokeWeight(2);
+            noFill();
+            ellipse(ringX, ringY, ringRadius * 2, ringRadius * 2);
+            
+            if (isDusty) {
+                stroke(255, 150, 50, 180);
+            } else {
+                stroke(255, 255, 255, 150);
+            }
+            strokeWeight(2);
+            const startAngle = HALF_PI;
+            const endAngle = startAngle - map(elapsed, 0, currentInterval, 0, TWO_PI);
+            arc(ringX, ringY, ringRadius * 2, ringRadius * 2, endAngle, startAngle);
+            
+            if (isDusty) {
+                fill(255, 150, 50, 200);
+            } else {
+                fill(255, 255, 255, 180);
+            }
+            noStroke();
+            textSize(10);
+            textAlign(CENTER, CENTER);
+            text(remainingSeconds, ringX, ringY);
+            pop();
+            
+            if (remaining < 100) {
+                fill(255, 0, 0, 100 + sin(millis() * 0.05) * 50);
+                ellipse(ringX, ringY, ringRadius * 2.5, ringRadius * 2.5);
+            }
+        }
+        
+        function displayTrails() {
+            const fadeSpeed = gameOver ? 0.04 : 0.02;
+            
+            for (let i = trails.length - 1; i >= 0; i--) {
+                const t = trails[i];
+                t.life = (t.life || 1.0) - fadeSpeed;
+                
+                if (t.life <= 0) {
+                    trails.splice(i, 1);
+                    continue;
+                }
+                
+                const offsetX = player.worldX - CANVAS_CENTER_X;
+                const offsetY = player.worldY - CANVAS_CENTER_Y;
+                const screenX = t.worldX - offsetX;
+                const screenY = t.worldY - offsetY;
+                
+                const alpha = t.life * 50;
+                const width = (t.radius || 12) * 0.5 * t.life;
+                
+                fill(200, 230, 255, alpha);
+                noStroke();
+                ellipse(screenX, screenY, width, width * 0.6);
+                
+                if (i < trails.length - 1) {
+                    const nextT = trails[i + 1];
+                    const nextScreenX = nextT.worldX - offsetX;
+                    const nextScreenY = nextT.worldY - offsetY;
+                    
+                    stroke(200, 230, 255, alpha * 0.5);
+                    strokeWeight(width * 0.3);
+                    line(screenX, screenY, nextScreenX, nextScreenY);
+                }
+            }
+            
+            while (trails.length > 60) {
+                trails.shift();
+            }
+        }
+        
+        function createRainyBackground() {
+            bgImage = createImage(CANVAS_WIDTH, CANVAS_HEIGHT);
+            bgImage.loadPixels();
+            
+            for (let y = 0; y < CANVAS_HEIGHT; y++) {
+                for (let x = 0; x < CANVAS_WIDTH; x++) {
+                    const i = (y * CANVAS_WIDTH + x) * 4;
+                    
+                    const noiseVal = noise(x * 0.01, y * 0.01);
+                    const mistColor = lerpColor(color(40, 60, 80), color(80, 100, 120), noiseVal);
+                    
+                    const dropProb = noise(x * 0.02, y * 0.02) * 0.3;
+                    if (random() < dropProb) {
+                        const dropSize = random(1, 4);
+                        const alpha = random(50, 150);
+                        
+                        for (let dy = -dropSize; dy <= dropSize; dy++) {
+                            for (let dx = -dropSize; dx <= dropSize; dx++) {
+                                const nx = x + dx;
+                                const ny = y + dy;
+                                if (nx >= 0 && nx < CANVAS_WIDTH && ny >= 0 && ny < CANVAS_HEIGHT) {
+                                    const ni = (ny * CANVAS_WIDTH + nx) * 4;
+                                    const dist = sqrt(dx * dx + dy * dy);
+                                    if (dist <= dropSize) {
+                                        const dropAlpha = (1 - dist / dropSize) * alpha;
+                                        bgImage.pixels[ni] = min(255, bgImage.pixels[ni] + dropAlpha * 0.8);
+                                        bgImage.pixels[ni + 1] = min(255, bgImage.pixels[ni + 1] + dropAlpha * 0.9);
+                                        bgImage.pixels[ni + 2] = min(255, bgImage.pixels[ni + 2] + dropAlpha);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        bgImage.pixels[i] = red(mistColor);
+                        bgImage.pixels[i + 1] = green(mistColor);
+                        bgImage.pixels[i + 2] = blue(mistColor);
+                        bgImage.pixels[i + 3] = 255;
+                    }
+                }
+            }
+            
+            bgImage.updatePixels();
+            bgLoaded = true;
+        }
+        
+        function preload() {
+            bgImage = loadImage('images/a51f776309eca0a760c5161e88c4e783.jpg', 
+                () => {
+                    bgLoaded = true;
+                }, 
+                () => {
+                    bgLoadError = true;
+                }
+            );
+        }
+        
+        function setup() {
+            createCanvas(CANVAS_WIDTH, CANVAS_HEIGHT);
+            
+            player = new PlayerDrop(CANVAS_CENTER_X, 150, PLAYER_INITIAL_RADIUS);
+            createDrops();
+            createAIDrops();
+            lastMoveTime = millis();
+            
+            document.addEventListener('contextmenu', e => e.preventDefault());
+        }
+        
+        function draw() {
+            if (bgLoaded && bgImage) {
+                image(bgImage, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            } else {
+                background(0);
+            }
+            
+            const centerX = CANVAS_WIDTH / 2;
+            const centerY = CANVAS_HEIGHT / 2;
+            const gradient = drawingContext.createRadialGradient(centerX, centerY, 0, centerX, centerY, CANVAS_WIDTH);
+            gradient.addColorStop(0, 'rgba(30, 40, 60, 0.3)');
+            gradient.addColorStop(1, 'rgba(10, 15, 25, 0)');
+            drawingContext.fillStyle = gradient;
+            rect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            
+            for (let i = drops.length - 1; i >= 0; i--) {
+                if (!drops[i].isOnScreen()) {
+                    drops.splice(i, 1);
+                }
+            }
+            
+            while (drops.length < INITIAL_DROPS_COUNT) {
+                spawnNewDrop();
+            }
+            
+            manageAIDrops();
+            updateFusions();
+            
+            displayTrails();
+            
+            for (let d of drops) {
+                d.display();
+            }
+            
+            if (!isPaused) {
+                for (let ai of aiDrops) {
+                    ai.update();
+                    ai.display();
+                }
+                
+                player.updateMovement();
+                player.updateRadius();
+                player.display();
+                
+                checkMeeting();
+            } else {
+                player.updateRadius();
+                for (let ai of aiDrops) {
+                    ai.display();
+                }
+                player.display();
+                
+                displayMeetingUI();
+            }
+            
+            updateMeeting();
+            
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.update();
+                p.display();
+                if (p.life <= 0) {
+                    particles.splice(i, 1);
+                }
+            }
+            
+            for (let i = ripples.length - 1; i >= 0; i--) {
+                const r = ripples[i];
+                r.update();
+                r.display();
+                if (r.life <= 0) {
+                    ripples.splice(i, 1);
+                }
+            }
+            
+            displayCountdown();
+            
+            fill(200, 230, 255, 150);
+            textSize(12);
+            textAlign(LEFT, TOP);
+            text(`相遇: ${swallowCount}`, 10, 10);
+            
+            fill(255, 215, 0, 180);
+            text(`金币: ${coinCount}`, 10, 25);
+            
+            fill(200, 255, 200, 150);
+            text(`融合: ${fusedAIs.length}/${MAX_FUSIONS}`, 10, 40);
+            
+            if (coinPopup) {
+                const age = millis() - coinPopup.startTime;
+                if (age < 800) {
+                    const alpha = map(age, 0, 800, 255, 0);
+                    const offsetY = map(age, 0, 800, 0, -30);
+                    const offsetX = player.worldX - CANVAS_CENTER_X;
+                    const offsetYWorld = player.worldY - CANVAS_CENTER_Y;
+                    const screenX = coinPopup.worldX - offsetX;
+                    const screenY = coinPopup.worldY - offsetYWorld;
+                    fill(255, 215, 0, alpha);
+                    textSize(20);
+                    textAlign(CENTER, CENTER);
+                    text('+1', screenX, screenY + offsetY);
+                } else {
+                    coinPopup = null;
+                }
+            }
+            
+            displayFusionPopup();
+            
+            if (awakeningFlashEndTime > 0 && millis() < awakeningFlashEndTime) {
+                const flashAlpha = map(millis(), awakeningFlashEndTime - 300, awakeningFlashEndTime, 200, 0);
+                fill(255, 255, 240, flashAlpha);
+                rect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            }
+            
+            if (!gameOver && !isPaused) {
+                const currentTime = millis();
+                const isDusty = millis() < dustEffectEndTime;
+                const currentInterval = isDusty ? playerMoveInterval + DUST_INTERVAL_INCREASE : playerMoveInterval;
+                if (currentTime - lastMoveTime >= currentInterval && !isMoving) {
+                    performMove();
+                    lastMoveTime = currentTime;
+                }
+            } else {
+                const fadeSpeed = 0.003;
+                for (let d of drops) {
+                    d.opacity = max(0, d.opacity - fadeSpeed * 255);
+                }
+                
+                for (let ai of aiDrops) {
+                    ai.radius = max(0, ai.radius - fadeSpeed * 2);
+                }
+                
+                const playerAlpha = max(0, 220 - (millis() - gameOverTime) * fadeSpeed * 255);
+                fill(255, 215, 100, playerAlpha);
+                stroke(255, 230, 150, playerAlpha * 0.9);
+                strokeWeight(1);
+                ellipse(CANVAS_CENTER_X, CANVAS_CENTER_Y, player.radius * 2, player.radius * 2);
+                
+                const messageAlpha = min(255, (millis() - gameOverTime) * 0.001 * 255);
+                fill(255, 255, 255, messageAlpha);
+                textSize(16);
+                textAlign(CENTER, CENTER);
+                
+                if (millis() - gameOverTime < 3000) {
+                    text(`这一路，你与 ${swallowCount} 颗雨滴相遇。\n这就是旅途中的幸福。`, 
+                          CANVAS_CENTER_X, CANVAS_CENTER_Y);
+                } else {
+                    text(`这一路，你与 ${swallowCount} 颗雨滴相遇。\n这就是旅途中的幸福。\n\n点击任意处重新开始`, 
+                          CANVAS_CENTER_X, CANVAS_CENTER_Y);
+                }
+            }
+        }
+        
+        function mousePressed() {
+            if (gameOver) {
+                player = new PlayerDrop(CANVAS_CENTER_X, 150, PLAYER_INITIAL_RADIUS);
+                createDrops();
+                createAIDrops();
+                lastMoveTime = millis();
+                swallowCount = 0;
+                coinCount = 0;
+                dustEffectEndTime = 0;
+                gameOver = false;
+                nextDir = null;
+                particles = [];
+                ripples = [];
+                trails = [];
+                fusedAIs = [];
+                activePartners = 0;
+                playerMoveInterval = MOVE_INTERVAL;
+                moveMode = 'key';
+                noTargetCount = 0;
+                return;
+            }
+            
+            if (isPaused && mouseButton === LEFT) {
+                longPressStartTime = millis();
+                return;
+            }
+            
+            if (moveMode === 'key') {
+                if (mouseButton === LEFT) {
+                    nextDir = 'left';
+                } else if (mouseButton === RIGHT) {
+                    nextDir = 'right';
+                }
+            }
+        }
+        
+        function mouseReleased() {
+            if (isPaused && longPressStartTime > 0) {
+                longPressStartTime = 0;
+            }
+        }
+        
+        let touchStartCount = 0;
+        let touchStartTimer = 0;
+        
+        function touchStarted() {
+            touchStartCount = touches.length;
+            touchStartTimer = millis();
+            
+            if (isPaused && touches.length === 1) {
+                touchLongPressStartTime = millis();
+                return false;
+            }
+            
+            if (moveMode === 'key') {
+                if (touches.length === 1) {
+                    nextDir = 'left';
+                } else if (touches.length >= 2) {
+                    nextDir = 'right';
+                }
+            }
+            
+            if (gameOver && touches.length >= 1) {
+                player = new PlayerDrop(CANVAS_CENTER_X, 150, PLAYER_INITIAL_RADIUS);
+                createDrops();
+                createAIDrops();
+                lastMoveTime = millis();
+                swallowCount = 0;
+                coinCount = 0;
+                dustEffectEndTime = 0;
+                gameOver = false;
+                nextDir = null;
+                particles = [];
+                ripples = [];
+                trails = [];
+                fusedAIs = [];
+                playerMoveInterval = MOVE_INTERVAL;
+                moveMode = 'key';
+                noTargetCount = 0;
+            }
+            
+            return false;
+        }
+        
+        function touchEnded() {
+            if (touchLongPressStartTime > 0) {
+                const pressDuration = millis() - touchLongPressStartTime;
+                if (pressDuration >= LONG_PRESS_THRESHOLD && isPaused) {
+                    endMeeting(true);
+                }
+                touchLongPressStartTime = 0;
+            }
+            return false;
+        }
+    </script>
+</body>
+</html>
